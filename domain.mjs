@@ -1,0 +1,14 @@
+export class FirewallRuleError extends Error { constructor(code, message) { super(message); this.code = code; } }
+const authorize = (actor, role) => { if (actor.role !== role) throw new FirewallRuleError('FORBIDDEN', 'The actor is not authorized for this firewall rule transition.'); };
+export function createFirewallRuleRegistry() {
+  const rules = new Map(); const changes = []; const audit = [];
+  const find = id => { const item = rules.get(id); if (!item) throw new FirewallRuleError('NOT_FOUND', 'The supplier firewall rule was not found.'); return item; };
+  const record = (action, ruleId, actor) => audit.push({ id: `AUD-${audit.length + 1}`, action, ruleId, actor });
+  return {
+    propose(actor, input) { authorize(actor, 'network-engineer'); if (!/^FWR-[A-Z0-9]{3,}$/.test(input.id || '') || !input.supplier || !/^\d{1,5}$/.test(String(input.destinationPort || '')) || !['tcp', 'udp'].includes(input.protocol)) throw new FirewallRuleError('VALIDATION', 'Identifier, supplier, protocol, and destination port are required.'); if (rules.has(input.id)) throw new FirewallRuleError('CONFLICT', 'The supplier firewall rule already exists.'); const rule = { id: input.id, supplier: input.supplier, protocol: input.protocol, destinationPort: Number(input.destinationPort), state: 'proposed' }; rules.set(rule.id, rule); record('rule.proposed', rule.id, actor.id); return { ...rule }; },
+    review(actor, id, decision, rationale) { authorize(actor, 'network-governor'); const rule = find(id); if (rule.state !== 'proposed') throw new FirewallRuleError('CONFLICT', 'Only proposed rules can be reviewed.'); if (!['approved', 'rejected'].includes(decision) || !rationale || rationale.length < 20) throw new FirewallRuleError('VALIDATION', 'A supported decision and detailed technical rationale are required.'); rule.state = decision; record(`rule.${decision}`, id, actor.id); return { ...rule }; },
+    apply(actor, id, ticket) { authorize(actor, 'network-runtime'); const rule = find(id); if (rule.state !== 'approved') throw new FirewallRuleError('CONFLICT', 'Only approved firewall rules can be applied.'); if (!/^CHG-\d{4,}$/.test(ticket || '')) throw new FirewallRuleError('VALIDATION', 'A valid change ticket is required.'); rule.state = 'active'; changes.push({ ruleId: id, ticket }); record('rule.applied', id, actor.id); return { ...rule }; },
+    suspend(actor, id, reason) { authorize(actor, 'network-governor'); const rule = find(id); if (rule.state !== 'active') throw new FirewallRuleError('CONFLICT', 'Only active firewall rules can be suspended.'); if (!reason || reason.length < 15) throw new FirewallRuleError('VALIDATION', 'A detailed suspension reason is required.'); rule.state = 'suspended'; record('rule.suspended', id, actor.id); return { ...rule }; },
+    count: () => rules.size, changes: () => changes.map(item => ({ ...item })), audit: () => audit.map(item => ({ ...item }))
+  };
+}
